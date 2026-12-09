@@ -227,14 +227,41 @@ function startListening() {
   $("listenBtn").textContent = "■ 멈추기";
   $("listenBtn").className = "rec";
   setStatus("live", "듣는 중");
+  restarts = [];
   spawnRecognizer();
 }
 
+// iOS Safari is unreliable in continuous mode (it can stay silent), so there we listen
+// one utterance at a time and restart right away.
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const SR_ERRORS = {
+  "no-speech": "소리가 안 들려요 · 맥북 소리를 키우거나 폰을 가까이",
+  "audio-capture": "마이크를 못 찾았어요 · 다른 앱이 마이크를 쓰는지 확인",
+  "not-allowed": "마이크 권한 없음 · 설정 → 앱 → Safari → 마이크 허용",
+  "service-not-allowed": "음성인식 꺼짐 · 설정 → Siri → 'Siri 및 받아쓰기' 켜기",
+  "network": "음성인식 서버 연결 실패 · 인터넷 확인",
+  "language-not-supported": "영어 인식 미지원 · 설정 → 일반 → 키보드 → 받아쓰기 켜기",
+};
+let sessionInterim = "", restarts = [];
+
 function spawnRecognizer() {
+  // Stop a tight restart loop (recognizer ending immediately again and again).
+  const now = Date.now();
+  restarts = restarts.filter((t) => now - t < 5000);
+  restarts.push(now);
+  if (restarts.length > 8) {
+    stopListening();
+    setStatus("", "음성인식이 계속 꺼져요 · Safari에서 직접 열거나 아래 입력칸의 키보드 🎤 사용");
+    return;
+  }
+  sessionInterim = "";
   rec = new SR();
   rec.lang = "en-US";
-  rec.continuous = true;
+  rec.continuous = !IS_IOS;
   rec.interimResults = true;
+  rec.maxAlternatives = 1;
+  rec.onaudiostart = () => { if (listening) setStatus("live", "마이크 켜짐 · 질문을 기다리는 중"); };
+  rec.onspeechstart = () => { if (listening) setStatus("live", "소리 감지 · 받아쓰는 중"); };
   rec.onresult = (e) => {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -242,6 +269,7 @@ function spawnRecognizer() {
       if (r.isFinal) finalText += r[0].transcript + " ";
       else interim += r[0].transcript;
     }
+    sessionInterim = interim;
     renderQuestion(finalText, interim);
     // The question kept going before the answer started: drop the early answer and wait again.
     const full = $("question").dataset.full || "";
@@ -256,13 +284,19 @@ function spawnRecognizer() {
     silenceTimer = setTimeout(onSilence, Number(cfg.silenceMs));
   };
   rec.onerror = (e) => {
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-      stopListening();
-      setStatus("", "마이크 권한이 없어요. 설정 → Safari → 마이크 허용 (또는 아래 입력칸 사용)");
-    }
+    if (e.error === "aborted") return;
+    const msg = SR_ERRORS[e.error] || "음성인식 오류: " + e.error;
+    if (e.error === "no-speech") { if (listening) setStatus("live", msg); return; } // keep listening
+    stopListening();
+    setStatus("", msg);
   };
-  rec.onend = () => { if (listening) { try { spawnRecognizer(); } catch {} } }; // iOS stops on its own; restart
-  try { rec.start(); } catch {}
+  rec.onend = () => {
+    // Keep words the session heard but never finalized.
+    if (sessionInterim) { finalText += sessionInterim + " "; sessionInterim = ""; }
+    if (listening) { try { spawnRecognizer(); } catch {} }
+  };
+  try { rec.start(); }
+  catch (err) { stopListening(); setStatus("", "음성인식 시작 실패: " + (err?.message || err)); }
 }
 
 function renderQuestion(fin, interim) {
