@@ -51,6 +51,7 @@
   .meta { position: sticky; top: 0; display: flex; justify-content: flex-end; gap: 8px; margin: -6px -8px 6px; }
   .meta button { padding: 6px 10px; font-size: 13px; background: #222733; }
   .err { color: #ffb3ba; font-size: 16px; }
+  .matchlabel { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
 
   .rotate { display: none; }
   @media (orientation: portrait) and (max-width: 700px) {
@@ -98,6 +99,7 @@
     <div class="meta">
       <button id="smallerBtn">A−</button><button id="biggerBtn">A+</button><button id="historyBtn">기록</button>
     </div>
+    <div class="matchlabel" id="matchLabel" hidden></div>
     <div class="answer empty" id="answer">질문이 들어오면 여기에 약 60초 분량의 영어 답변이 나옵니다.</div>
   </section>
 </div>
@@ -118,6 +120,15 @@
 - 좋아하는 음식: 김치찌개
 - 최근 여행: 작년 여름 제주도"></textarea>
     <div class="hint">여기 적은 내용으로 내 이야기처럼 답변을 만듭니다. 구체적으로 적을수록 자연스러워집니다.</div>
+
+    <label for="qna">준비된 Q&amp;A (맞는 질문이면 AI 없이 즉시 표시)</label>
+    <textarea id="qna" placeholder="Q: Tell me about yourself.
+ALSO: Could you introduce yourself | Please introduce yourself
+A: My name is ...
+
+Q: 다음 질문
+A: 답변"></textarea>
+    <div class="hint" id="qnaCount">Q: 질문 / ALSO: 바꿔 말한 질문들(| 로 구분) / A: 답변 형식. 들은 질문이 여기 질문과 비슷하면 바로 이 답을 보여주고, 없을 때만 AI가 답을 만듭니다.</div>
 
     <label for="model">응답 속도</label>
     <select id="model">
@@ -192,6 +203,7 @@ let cfg = {
   mistakes: store.get("mistakes", "slight"),
   model: store.get("model", "fast"),
   silenceMs: store.get("silenceMs", "800"),
+  qna: store.get("qna", ""),
   autoListen: store.get("autoListen", false),
   useHistory: store.get("useHistory", true),
   fontSize: store.get("fontSize", 26),
@@ -227,6 +239,8 @@ function startListening() {
   $("listenBtn").textContent = "■ 멈추기";
   $("listenBtn").className = "rec";
   setStatus("live", "듣는 중");
+  preparedIdx = null;
+  setLabel("");
   restarts = [];
   spawnRecognizer();
 }
@@ -280,6 +294,7 @@ function spawnRecognizer() {
       $("answer").textContent = "";
       setStatus("live", "듣는 중");
     }
+    tryPrepared(full);
     clearTimeout(silenceTimer);
     silenceTimer = setTimeout(onSilence, Number(cfg.silenceMs));
   };
@@ -308,10 +323,103 @@ function renderQuestion(fin, interim) {
 function onSilence() {
   const q = ($("question").dataset.full || "").trim();
   if (q.split(/\s+/).length < 3) return; // too short, keep listening
+  if (preparedIdx !== null) { commitPrepared(q); return; } // prepared answer already on screen
   if (q === inflightQ) return;
   // Start answering right away but keep the mic open until the first words of the
   // answer arrive, so a question that continues after a short pause can still win.
   ask(q, true);
+}
+
+/* ---------- prepared answers (instant, no AI) ---------- */
+function parseQnA(text) {
+  const items = [];
+  let cur = null, field = null;
+  for (const raw of (text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = line.match(/^(Q|ALSO|A)\s*[:：]\s*(.*)$/i);
+    if (m) {
+      const tag = m[1].toUpperCase();
+      if (tag === "Q") { cur = { q: m[2], alts: [], a: "" }; items.push(cur); field = "q"; }
+      else if (cur && tag === "ALSO") { cur.alts.push(...m[2].split("|").map((s) => s.trim()).filter(Boolean)); field = "also"; }
+      else if (cur && tag === "A") { cur.a = m[2]; field = "a"; }
+    } else if (cur && line && field === "a") cur.a += "\n" + line;
+    else if (cur && !line && field === "a") cur.a += "\n";
+  }
+  return items.filter((x) => x.q && x.a.trim()).map((x) => ({ ...x, a: x.a.trim().replace(/\n{3,}/g, "\n\n") }));
+}
+// Common speech-recognition misspellings of the key terms.
+const FIXES = [
+  [/\b(d\s*n\s*v|d\s*m\s*v|dmv|dnb|dvn|d and v|the nv|dn v|d n b)\b/g, "dnv"],
+  [/\b(c\s*c\s*h|cch|sch|ccs h|cc h)\b/g, "cch"],
+  [/\b(d\s*d\s*t|ddt|dd t)\b/g, "ddt"],
+  [/\b(r\s*-?\s*puf|are puff|r puff|rpu f|our puff|r p u f)\b/g, "rpuf"],
+  [/\b(so fi|sophie|sofie|soffy|so fee)\b/g, "sofi"],
+  [/\b(and sis|an sis|ansis|answers course|ansys)\b/g, "ansys"],
+  [/\b(rudder|ruder|rather club|butter)\b/g, "rudder"],
+  [/\b(i\s*m\s*o|imo)\b/g, "imo"],
+  [/\b(kriso|creaso|kreso|chris o)\b/g, "kriso"],
+  [/\b(turku|turkey university|turco)\b/g, "turku"],
+  [/\b(vivace r|vivace|viva che)\b/g, "vivace"],
+];
+const STOP = new Set("a an the you your yours did do does done to of in on at for with and or is are was were be been it its that this these those me my i we us our can could would will should please tell about briefly some any there their them they he she his her as by from so if then than just also really very kind".split(" "));
+function norm(s) {
+  let t = " " + (s || "").toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9.\s]/g, " ").replace(/\s+/g, " ") + " ";
+  for (const [re, to] of FIXES) t = t.replace(re, to);
+  return t.replace(/\s+/g, " ").trim();
+}
+function grams(s) { const t = " " + s + " ", g = new Set(); for (let i = 0; i < t.length - 2; i++) g.add(t.slice(i, i + 3)); return g; }
+function contentWords(s) { return new Set(s.split(" ").filter((w) => w && !STOP.has(w)).map((w) => w.replace(/(ing|ed|es|s)$/, ""))); }
+function dice(a, b) { if (!a.size || !b.size) return 0; let n = 0; for (const x of a) if (b.has(x)) n++; return (2 * n) / (a.size + b.size); }
+function coverage(heard, cand) {
+  if (!cand.size) return 0;
+  let n = 0; for (const x of cand) if (heard.has(x)) n++;
+  return 0.7 * (n / cand.size) + 0.3 * (heard.size ? n / heard.size : 0);
+}
+const MATCH_MIN = 0.55, MATCH_MARGIN = 0.04;
+let qnaItems = [], qnaIndex = [], preparedIdx = null;
+function rebuildQnA() {
+  qnaItems = parseQnA(cfg.qna);
+  qnaIndex = qnaItems.map((it) => [it.q, ...it.alts].map((f) => { const n = norm(f); return { g: grams(n), c: contentWords(n) }; }));
+}
+function findPrepared(text) {
+  if (!qnaIndex.length) return null;
+  const n = norm(text);
+  if (n.split(" ").length < 3) return null;
+  const g = grams(n), c = contentWords(n);
+  let best = -1, bestScore = 0, second = 0;
+  qnaIndex.forEach((forms, idx) => {
+    let s = 0;
+    for (const f of forms) s = Math.max(s, 0.5 * dice(g, f.g) + 0.5 * coverage(c, f.c));
+    if (s > bestScore) { second = bestScore; bestScore = s; best = idx; } else if (s > second) second = s;
+  });
+  return bestScore >= MATCH_MIN && bestScore - second >= MATCH_MARGIN ? best : null;
+}
+function setLabel(text) { $("matchLabel").textContent = text; $("matchLabel").hidden = !text; }
+function showPrepared(idx) {
+  if (generating && !committed) { try { generating.abort(); } catch {} generating = null; inflightQ = null; }
+  preparedIdx = idx;
+  const ans = $("answer");
+  ans.className = "answer";
+  ans.textContent = qnaItems[idx].a;
+  $("right").scrollTop = 0;
+  setLabel("📌 준비된 답변 · " + qnaItems[idx].q);
+  setStatus("ok", "준비된 답변 찾음");
+}
+// Live check while the question is still being heard.
+function tryPrepared(text) {
+  const idx = findPrepared(text);
+  if (idx !== null) { if (idx !== preparedIdx) showPrepared(idx); }
+  else if (preparedIdx !== null) { preparedIdx = null; $("answer").textContent = ""; setLabel(""); }
+}
+function commitPrepared(q) {
+  const it = qnaItems[preparedIdx];
+  lastQuestion = q;
+  history.push({ q, a: it.a, t: Date.now(), prepared: true });
+  if (history.length > 200) history = history.slice(-200);
+  store.set("history", history);
+  if (!cfg.autoListen) stopListening();
+  else { finalText = ""; preparedIdx = null; }
+  setStatus("ok", listening ? "준비된 답변 · 계속 듣는 중" : "준비된 답변 · 탭해서 다음 질문");
 }
 
 // Called when the first answer text arrives.
@@ -418,6 +526,8 @@ async function ask(q, fromMic = false) {
   if (generating) { try { generating.abort(); } catch {} }
   inflightQ = fromMic ? q : null;
   committed = false;
+  preparedIdx = null;
+  setLabel("🤖 AI 답변 (준비된 질문과 안 맞음)");
   const ans = $("answer");
   ans.className = "answer";
   ans.textContent = "";
@@ -473,6 +583,8 @@ $("typeForm").onsubmit = (e) => {
   $("typeInput").value = "";
   $("typeInput").blur();
   if (listening) stopListening();
+  const idx = findPrepared(v);
+  if (idx !== null) { renderQuestion(v.trim(), ""); showPrepared(idx); commitPrepared(v.trim()); return; }
   ask(v);
 };
 // tap the answer area to listen for the next question
@@ -491,6 +603,8 @@ $("biggerBtn").onclick = (e) => { e.stopPropagation(); setFont(cfg.fontSize + 2)
 function openSettings() {
   $("apiKey").value = cfg.apiKey;
   $("profile").value = cfg.profile;
+  $("qna").value = cfg.qna;
+  $("qnaCount").textContent = qnaItems.length ? `저장된 준비 답변 ${qnaItems.length}개 · 들은 질문이 이 중 하나와 비슷하면 AI 없이 바로 표시합니다.` : $("qnaCount").textContent;
   $("seconds").value = cfg.seconds;
   $("level").value = cfg.level;
   $("mistakes").value = cfg.mistakes;
@@ -504,6 +618,8 @@ $("settingsBtn").onclick = openSettings;
 $("saveBtn").onclick = () => {
   cfg.apiKey = $("apiKey").value.trim();
   cfg.profile = $("profile").value;
+  cfg.qna = $("qna").value;
+  rebuildQnA();
   cfg.seconds = $("seconds").value;
   cfg.level = $("level").value;
   cfg.mistakes = $("mistakes").value;
@@ -511,9 +627,9 @@ $("saveBtn").onclick = () => {
   cfg.silenceMs = $("silenceMs").value;
   cfg.autoListen = $("autoListen").checked;
   cfg.useHistory = $("useHistory").checked;
-  for (const k of ["apiKey", "profile", "seconds", "level", "mistakes", "model", "silenceMs", "autoListen", "useHistory"]) store.set(k, cfg[k]);
+  for (const k of ["apiKey", "profile", "qna", "seconds", "level", "mistakes", "model", "silenceMs", "autoListen", "useHistory"]) store.set(k, cfg[k]);
   $("settings").hidden = true;
-  setStatus("", "저장됨");
+  setStatus("", qnaItems.length ? `저장됨 · 준비된 답변 ${qnaItems.length}개` : "저장됨");
 };
 $("settings").onclick = (e) => { if (e.target.id === "settings") $("settings").hidden = true; };
 $("clearHistBtn").onclick = () => {
@@ -543,7 +659,8 @@ async function keepAwake() { try { await navigator.wakeLock?.request("screen"); 
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
 keepAwake();
 
-if (!cfg.apiKey) openSettings();
+rebuildQnA();
+if (!cfg.apiKey && !qnaItems.length) openSettings();
 </script>
 </body>
 </html>
