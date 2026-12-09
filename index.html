@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Speak">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.json">
+<link rel="preconnect" href="https://api.anthropic.com" crossorigin>
 <title>Speak Coach</title>
 <style>
   :root {
@@ -118,6 +119,21 @@
 - 최근 여행: 작년 여름 제주도"></textarea>
     <div class="hint">여기 적은 내용으로 내 이야기처럼 답변을 만듭니다. 구체적으로 적을수록 자연스러워집니다.</div>
 
+    <label for="model">응답 속도</label>
+    <select id="model">
+      <option value="fast" selected>빠름 (Haiku 5.5 · 바로 출력, 저렴)</option>
+      <option value="quality">품질 우선 (Opus 5.5 · 생각 후 출력, 느림)</option>
+    </select>
+
+    <label for="silenceMs">질문 끝 감지</label>
+    <select id="silenceMs">
+      <option value="600">아주 빠름 (0.6초 멈추면)</option>
+      <option value="800" selected>빠름 (0.8초)</option>
+      <option value="1200">보통 (1.2초)</option>
+      <option value="1800">느긋함 (1.8초)</option>
+    </select>
+    <div class="hint">말이 멈추면 바로 답변을 만들기 시작하고, 질문이 이어지면 취소 후 다시 만듭니다. 질문 중간에 자꾸 끊기면 한 단계 늘리세요.</div>
+
     <label for="seconds">답변 길이</label>
     <select id="seconds">
       <option value="30">30초 (~70단어)</option>
@@ -174,6 +190,8 @@ let cfg = {
   seconds: store.get("seconds", "60"),
   level: store.get("level", "mid"),
   mistakes: store.get("mistakes", "slight"),
+  model: store.get("model", "fast"),
+  silenceMs: store.get("silenceMs", "800"),
   autoListen: store.get("autoListen", false),
   useHistory: store.get("useHistory", true),
   fontSize: store.get("fontSize", 26),
@@ -193,7 +211,8 @@ function setStatus(kind, text) {
 /* ---------- speech recognition ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, finalText = "", silenceTimer = null;
-const SILENCE_MS = 1800;
+let inflightQ = null;   // question currently being answered from the mic
+let committed = false;  // true once the first answer text has arrived
 
 function startListening() {
   if (!SR) {
@@ -224,8 +243,17 @@ function spawnRecognizer() {
       else interim += r[0].transcript;
     }
     renderQuestion(finalText, interim);
+    // The question kept going before the answer started: drop the early answer and wait again.
+    const full = $("question").dataset.full || "";
+    if (inflightQ && !committed && full !== inflightQ) {
+      try { generating && generating.abort(); } catch {}
+      generating = null;
+      inflightQ = null;
+      $("answer").textContent = "";
+      setStatus("live", "듣는 중");
+    }
     clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(onSilence, SILENCE_MS);
+    silenceTimer = setTimeout(onSilence, Number(cfg.silenceMs));
   };
   rec.onerror = (e) => {
     if (e.error === "not-allowed" || e.error === "service-not-allowed") {
@@ -246,9 +274,18 @@ function renderQuestion(fin, interim) {
 function onSilence() {
   const q = ($("question").dataset.full || "").trim();
   if (q.split(/\s+/).length < 3) return; // too short, keep listening
+  if (q === inflightQ) return;
+  // Start answering right away but keep the mic open until the first words of the
+  // answer arrive, so a question that continues after a short pause can still win.
+  ask(q, true);
+}
+
+// Called when the first answer text arrives.
+function commitAnswer(fromMic) {
+  committed = true;
+  if (!fromMic) return;
   if (!cfg.autoListen) stopListening();
-  else { finalText = ""; }
-  ask(q);
+  else finalText = "";
 }
 
 function stopListening() {
@@ -307,41 +344,67 @@ function buildMessages(q) {
   return msgs;
 }
 
-async function ask(q) {
+let client = null, clientKey = "";
+function getClient() {
+  if (!client || clientKey !== cfg.apiKey) {
+    client = new Anthropic({ apiKey: cfg.apiKey, dangerouslyAllowBrowser: true });
+    clientKey = cfg.apiKey;
+  }
+  return client;
+}
+
+function startStream(q) {
+  const common = { max_tokens: 4000, system: systemBlocks(), messages: buildMessages(q) };
+  if (cfg.model === "quality") {
+    // Best answers; always thinks first, so slower.
+    return getClient().beta.messages.stream({
+      ...common,
+      model: "claude-opus-5-5",
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    });
+  }
+  // Fast: no thinking step, so the first words arrive almost immediately.
+  return getClient().messages.stream({
+    ...common,
+    model: "claude-haiku-5-5",
+    thinking: { type: "disabled" },
+    output_config: { effort: "low" },
+  });
+}
+
+async function ask(q, fromMic = false) {
   q = q.trim();
   if (!q) return;
   lastQuestion = q;
   renderQuestion(q, "");
   if (!cfg.apiKey) { openSettings(); setStatus("", "먼저 API 키를 입력하세요"); return; }
 
-  if (generating) generating.abort();
+  if (generating) { try { generating.abort(); } catch {} }
+  inflightQ = fromMic ? q : null;
+  committed = false;
   const ans = $("answer");
   ans.className = "answer";
   ans.textContent = "";
   $("right").scrollTop = 0;
   setStatus("busy", "답변 생성 중…");
 
-  const client = new Anthropic({ apiKey: cfg.apiKey, dangerouslyAllowBrowser: true });
   let text = "";
+  let stream = null;
   try {
-    const stream = client.beta.messages.stream({
-      model: "claude-opus-5-5",
-      max_tokens: 4000,
-      output_config: { effort: "low" },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      system: systemBlocks(),
-      messages: buildMessages(q),
-    });
+    stream = startStream(q);
     generating = stream;
     for await (const ev of stream) {
       if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+        if (!committed) commitAnswer(fromMic);
         text += ev.delta.text;
         ans.textContent = text;
       }
     }
     const final = await stream.finalMessage();
-    generating = null;
+    if (generating === stream) generating = null;
+    inflightQ = null;
     if (final.stop_reason === "refusal") {
       ans.innerHTML = '<span class="err">이 질문에는 답변을 만들 수 없었어요. 다시 듣거나 질문을 직접 입력해 보세요.</span>';
       setStatus("", "거절됨");
@@ -352,8 +415,9 @@ async function ask(q) {
     store.set("history", history);
     setStatus(listening ? "live" : "ok", listening ? "완료 · 계속 듣는 중" : "완료 · 탭해서 다음 질문");
   } catch (err) {
-    generating = null;
-    if (err?.name === "APIUserAbortError" || err?.name === "AbortError") return;
+    if (err?.name === "APIUserAbortError" || err?.name === "AbortError" || err instanceof Anthropic.APIUserAbortError) return;
+    if (generating === stream) generating = null;
+    inflightQ = null;
     let msg = "오류: " + (err?.message || err);
     if (err instanceof Anthropic.AuthenticationError) msg = "API 키가 올바르지 않아요. 설정에서 확인하세요.";
     else if (err instanceof Anthropic.RateLimitError) msg = "요청이 너무 많아요. 잠시 후 다시 시도하세요.";
@@ -396,6 +460,8 @@ function openSettings() {
   $("seconds").value = cfg.seconds;
   $("level").value = cfg.level;
   $("mistakes").value = cfg.mistakes;
+  $("model").value = cfg.model;
+  $("silenceMs").value = cfg.silenceMs;
   $("autoListen").checked = cfg.autoListen;
   $("useHistory").checked = cfg.useHistory;
   $("settings").hidden = false;
@@ -407,9 +473,11 @@ $("saveBtn").onclick = () => {
   cfg.seconds = $("seconds").value;
   cfg.level = $("level").value;
   cfg.mistakes = $("mistakes").value;
+  cfg.model = $("model").value;
+  cfg.silenceMs = $("silenceMs").value;
   cfg.autoListen = $("autoListen").checked;
   cfg.useHistory = $("useHistory").checked;
-  for (const k of ["apiKey", "profile", "seconds", "level", "mistakes", "autoListen", "useHistory"]) store.set(k, cfg[k]);
+  for (const k of ["apiKey", "profile", "seconds", "level", "mistakes", "model", "silenceMs", "autoListen", "useHistory"]) store.set(k, cfg[k]);
   $("settings").hidden = true;
   setStatus("", "저장됨");
 };
