@@ -134,6 +134,14 @@
       <option value="high">높음 (다양한 표현·연결어)</option>
     </select>
 
+    <label for="mistakes">자연스러운 실수</label>
+    <select id="mistakes">
+      <option value="none">없음 (완벽한 문법)</option>
+      <option value="slight" selected>조금 (가끔 사소한 실수)</option>
+      <option value="some">보통 (학습자다운 실수 여러 개)</option>
+    </select>
+    <div class="hint">관사·복수형·시제 같은 작은 실수를 일부러 섞어서 외운 티가 덜 나게 합니다. 말투는 공손하고 자연스럽게 유지합니다.</div>
+
     <label class="check"><input type="checkbox" id="autoListen"> 답변 후 자동으로 계속 듣기 (답변을 소리 내어 읽지 않을 때만)</label>
     <label class="check"><input type="checkbox" id="useHistory" checked> 앞의 답변과 내용이 일관되게 유지</label>
 
@@ -165,6 +173,7 @@ let cfg = {
   profile: store.get("profile", ""),
   seconds: store.get("seconds", "60"),
   level: store.get("level", "mid"),
+  mistakes: store.get("mistakes", "slight"),
   autoListen: store.get("autoListen", false),
   useHistory: store.get("useHistory", true),
   fontSize: store.get("fontSize", 26),
@@ -262,10 +271,17 @@ function systemPrompt() {
     mid: "Use natural conversational English (CEFR B1-B2) with a few useful linking phrases.",
     high: "Use fluent, varied English (CEFR B2-C1) with natural connectors, a couple of idiomatic expressions, and varied sentence structure.",
   }[cfg.level];
+  const mistakes = {
+    none: "Grammar should be correct.",
+    slight: "Do not make it perfect. Like a real Korean learner speaking, include about 2-3 small, natural slips spread through the answer: a missing or wrong article (a/the), a missing plural -s, a small tense or agreement slip (e.g. 'he go', 'I have went'), or a slightly unnatural preposition. Keep every sentence easy to understand. Never point the mistakes out or mark them.",
+    some: "Do not make it perfect. Like a real intermediate Korean learner speaking, include about 4-6 small, natural slips spread through the answer: missing or wrong articles, missing plural -s, tense and subject-verb agreement slips, slightly unnatural prepositions or word choice, and one or two self-corrections like 'I go... I mean, I went'. Keep the meaning clear. Never point the mistakes out or mark them.",
+  }[cfg.mistakes] || "";
   return `You write spoken-English answers that the user will read aloud in an English speaking practice session.
 The user is a Korean speaker. Answer as the user, in first person, using the facts in their profile below. If the profile doesn't cover something the question needs, invent plausible, ordinary details that fit the profile and stay consistent with earlier answers.
 
 Length: about ${wordsFor(cfg.seconds)} words, so it takes roughly ${cfg.seconds} seconds to say.
+Tone: polite, warm and respectful, like talking to a friendly interviewer; casual-natural, not stiff or slangy. Light fillers such as "well", "you know", "actually" are fine once or twice.
+Accuracy: ${mistakes}
 Style: ${lvl} It should sound like natural speech, not an essay: open by directly answering the question, then give a concrete example or short story with specific details (when, where, who, how it felt), and close with a brief wrap-up sentence.
 Format: plain text only. No headings, no lists, no markdown, no quotation marks around the answer, no translation, no notes. Break into 2-4 short paragraphs so it is easy to scan on a phone held sideways.
 The question comes from speech recognition and may contain recognition errors or extra words; answer the most likely intended question.
@@ -375,6 +391,7 @@ function openSettings() {
   $("profile").value = cfg.profile;
   $("seconds").value = cfg.seconds;
   $("level").value = cfg.level;
+  $("mistakes").value = cfg.mistakes;
   $("autoListen").checked = cfg.autoListen;
   $("useHistory").checked = cfg.useHistory;
   $("settings").hidden = false;
@@ -385,9 +402,10 @@ $("saveBtn").onclick = () => {
   cfg.profile = $("profile").value;
   cfg.seconds = $("seconds").value;
   cfg.level = $("level").value;
+  cfg.mistakes = $("mistakes").value;
   cfg.autoListen = $("autoListen").checked;
   cfg.useHistory = $("useHistory").checked;
-  for (const k of ["apiKey", "profile", "seconds", "level", "autoListen", "useHistory"]) store.set(k, cfg[k]);
+  for (const k of ["apiKey", "profile", "seconds", "level", "mistakes", "autoListen", "useHistory"]) store.set(k, cfg[k]);
   $("settings").hidden = true;
   setStatus("", "저장됨");
 };
