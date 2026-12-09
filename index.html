@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Speak">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<title>Speak Coach</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262a33; --text: #eef0f4; --muted: #8b93a3;
+    --accent: #5ab0ff; --live: #ff5a6a; --ok: #46c98b;
+    --answer-size: 26px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", sans-serif; }
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); overflow: hidden; }
+  .app { display: grid; grid-template-columns: minmax(200px, 28%) 1fr; height: 100%; gap: 0; }
+
+  /* left: question */
+  .left { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 16px; min-height: 0; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.live { background: var(--live); animation: pulse 1.2s infinite; }
+  .dot.busy { background: var(--accent); animation: pulse .6s infinite; }
+  .dot.ok { background: var(--ok); }
+  @keyframes pulse { 50% { opacity: .3; } }
+  .qlabel { margin-top: 14px; font-size: 12px; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+  .question { margin-top: 6px; font-size: 19px; line-height: 1.35; font-weight: 600; overflow-y: auto; flex: 1; min-height: 0; }
+  .question .interim { color: var(--muted); font-weight: 400; }
+  .btns { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  button { font: inherit; border: 0; border-radius: 12px; padding: 12px 14px; font-size: 16px; font-weight: 600; color: var(--text); background: #2a2f3a; }
+  button.primary { background: var(--accent); color: #06121f; }
+  button.rec { background: var(--live); color: #fff; }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: 1; padding: 10px; font-size: 14px; }
+  .typein { display: flex; gap: 6px; margin-top: 8px; }
+  .typein input { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .typein button { padding: 10px 12px; }
+
+  /* right: answer */
+  .right { position: relative; padding: 16px 22px; overflow-y: auto; min-height: 0; }
+  .answer { font-size: var(--answer-size); line-height: 1.5; white-space: pre-wrap; }
+  .answer.empty { color: var(--muted); font-size: 18px; }
+  .meta { position: sticky; top: 0; display: flex; justify-content: flex-end; gap: 8px; margin: -6px -8px 6px; }
+  .meta button { padding: 6px 10px; font-size: 13px; background: #222733; }
+  .err { color: #ffb3ba; font-size: 16px; }
+
+  .rotate { display: none; }
+  @media (orientation: portrait) and (max-width: 700px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    .left { border-right: 0; border-bottom: 1px solid var(--line); max-height: 45vh; }
+    .rotate { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  }
+
+  /* settings / history sheet */
+  .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  .sheet[hidden] { display: none; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; width: min(720px, 100%); max-height: 100%; overflow-y: auto; padding: 18px; }
+  .card h2 { margin: 0 0 12px; font-size: 18px; }
+  .card label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  .card input, .card textarea, .card select { width: 100%; font: inherit; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .card textarea { min-height: 150px; resize: vertical; }
+  .card .hint { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+  .card .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 15px; color: var(--text); }
+  .card .check input { width: auto; }
+  .hist-item { border-top: 1px solid var(--line); padding: 10px 0; }
+  .hist-item .q { font-weight: 600; margin-bottom: 4px; }
+  .hist-item .a { color: #c9ced8; white-space: pre-wrap; font-size: 15px; line-height: 1.45; }
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="left">
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">대기 중</span></div>
+    <div class="rotate">가로로 돌리면 더 잘 보여요</div>
+    <div class="qlabel">Question</div>
+    <div class="question" id="question"><span class="interim">아래 버튼을 누르고 맥북에서 질문을 재생하세요.</span></div>
+    <div class="btns">
+      <button class="primary" id="listenBtn">🎤 질문 듣기</button>
+      <div class="row">
+        <button id="retryBtn">↻ 다시 생성</button>
+        <button id="settingsBtn">⚙︎ 설정</button>
+      </div>
+    </div>
+    <form class="typein" id="typeForm">
+      <input id="typeInput" placeholder="직접 입력 / 받아쓰기" autocomplete="off">
+      <button type="submit">→</button>
+    </form>
+  </section>
+  <section class="right" id="right">
+    <div class="meta">
+      <button id="smallerBtn">A−</button><button id="biggerBtn">A+</button><button id="historyBtn">기록</button>
+    </div>
+    <div class="answer empty" id="answer">질문이 들어오면 여기에 약 60초 분량의 영어 답변이 나옵니다.</div>
+  </section>
+</div>
+
+<div class="sheet" id="settings" hidden>
+  <div class="card">
+    <h2>설정</h2>
+    <label for="apiKey">Anthropic API 키</label>
+    <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off">
+    <div class="hint">이 폰의 브라우저에만 저장되고 Anthropic 외에는 어디로도 보내지 않습니다. platform.claude.com → API Keys에서 발급할 수 있습니다.</div>
+
+    <label for="profile">내 정보 (답변에 쓸 데이터)</label>
+    <textarea id="profile" placeholder="예)
+- 직업: 대학원생, 공학 전공
+- 사는 곳: 원룸, 혼자 삼
+- 취미: 주말에 러닝 5km, 넷플릭스 다큐
+- 습관: 아침에 커피 두 잔, 자기 전 유튜브
+- 좋아하는 음식: 김치찌개
+- 최근 여행: 작년 여름 제주도"></textarea>
+    <div class="hint">여기 적은 내용으로 내 이야기처럼 답변을 만듭니다. 구체적으로 적을수록 자연스러워집니다.</div>
+
+    <label for="seconds">답변 길이</label>
+    <select id="seconds">
+      <option value="30">30초 (~70단어)</option>
+      <option value="45">45초 (~100단어)</option>
+      <option value="60" selected>60초 (~130단어)</option>
+      <option value="90">90초 (~190단어)</option>
+      <option value="120">120초 (~250단어)</option>
+    </select>
+
+    <label for="level">영어 난이도</label>
+    <select id="level">
+      <option value="easy">쉬움 (짧고 쉬운 문장)</option>
+      <option value="mid" selected>보통 (자연스러운 회화체)</option>
+      <option value="high">높음 (다양한 표현·연결어)</option>
+    </select>
+
+    <label class="check"><input type="checkbox" id="autoListen"> 답변 후 자동으로 계속 듣기 (답변을 소리 내어 읽지 않을 때만)</label>
+    <label class="check"><input type="checkbox" id="useHistory" checked> 앞의 답변과 내용이 일관되게 유지</label>
+
+    <div class="row" style="margin-top:16px">
+      <button id="clearHistBtn">기록 지우기</button>
+      <button class="primary" id="saveBtn">저장</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="history" hidden>
+  <div class="card">
+    <div class="row" style="align-items:center"><h2 style="flex:1;margin:0">기록</h2><button id="closeHistBtn" style="flex:none">닫기</button></div>
+    <div id="histList"></div>
+  </div>
+</div>
+
+<script type="module">
+import Anthropic from "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.13.0/+esm";
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("sc_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("sc_" + k, JSON.stringify(v)); } catch {} },
+};
+
+let cfg = {
+  apiKey: store.get("apiKey", ""),
+  profile: store.get("profile", ""),
+  seconds: store.get("seconds", "60"),
+  level: store.get("level", "mid"),
+  autoListen: store.get("autoListen", false),
+  useHistory: store.get("useHistory", true),
+  fontSize: store.get("fontSize", 26),
+};
+let history = store.get("history", []); // [{q, a, t}]
+let lastQuestion = "";
+let generating = null; // current stream
+
+document.documentElement.style.setProperty("--answer-size", cfg.fontSize + "px");
+
+/* ---------- status ---------- */
+function setStatus(kind, text) {
+  $("dot").className = "dot " + (kind || "");
+  $("statusText").textContent = text;
+}
+
+/* ---------- speech recognition ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, finalText = "", silenceTimer = null;
+const SILENCE_MS = 1800;
+
+function startListening() {
+  if (!SR) {
+    setStatus("", "이 브라우저는 음성인식 미지원 → 아래 입력칸의 키보드 🎤 받아쓰기를 쓰세요");
+    $("typeInput").focus();
+    return;
+  }
+  if (generating) { generating.abort(); generating = null; }
+  finalText = "";
+  $("question").innerHTML = '<span class="interim">듣는 중…</span>';
+  listening = true;
+  $("listenBtn").textContent = "■ 멈추기";
+  $("listenBtn").className = "rec";
+  setStatus("live", "듣는 중");
+  spawnRecognizer();
+}
+
+function spawnRecognizer() {
+  rec = new SR();
+  rec.lang = "en-US";
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finalText += r[0].transcript + " ";
+      else interim += r[0].transcript;
+    }
+    renderQuestion(finalText, interim);
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(onSilence, SILENCE_MS);
+  };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      stopListening();
+      setStatus("", "마이크 권한이 없어요. 설정 → Safari → 마이크 허용 (또는 아래 입력칸 사용)");
+    }
+  };
+  rec.onend = () => { if (listening) { try { spawnRecognizer(); } catch {} } }; // iOS stops on its own; restart
+  try { rec.start(); } catch {}
+}
+
+function renderQuestion(fin, interim) {
+  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  $("question").innerHTML = esc(fin) + (interim ? '<span class="interim">' + esc(interim) + "</span>" : "");
+  $("question").dataset.full = (fin + " " + interim).trim();
+}
+
+function onSilence() {
+  const q = ($("question").dataset.full || "").trim();
+  if (q.split(/\s+/).length < 3) return; // too short, keep listening
+  if (!cfg.autoListen) stopListening();
+  else { finalText = ""; }
+  ask(q);
+}
+
+function stopListening() {
+  listening = false;
+  clearTimeout(silenceTimer);
+  try { rec && rec.stop(); } catch {}
+  rec = null;
+  $("listenBtn").textContent = "🎤 다음 질문 듣기";
+  $("listenBtn").className = "primary";
+}
+
+$("listenBtn").onclick = () => (listening ? (stopListening(), setStatus("", "멈춤")) : startListening());
+
+/* ---------- Claude ---------- */
+function wordsFor(sec) { return Math.round((Number(sec) / 60) * 130); }
+
+function systemPrompt() {
+  const lvl = {
+    easy: "Use short, simple sentences and common words (CEFR A2-B1). Avoid idioms.",
+    mid: "Use natural conversational English (CEFR B1-B2) with a few useful linking phrases.",
+    high: "Use fluent, varied English (CEFR B2-C1) with natural connectors, a couple of idiomatic expressions, and varied sentence structure.",
+  }[cfg.level];
+  return `You write spoken-English answers that the user will read aloud in an English speaking practice session.
+The user is a Korean speaker. Answer as the user, in first person, using the facts in their profile below. If the profile doesn't cover something the question needs, invent plausible, ordinary details that fit the profile and stay consistent with earlier answers.
+
+Length: about ${wordsFor(cfg.seconds)} words, so it takes roughly ${cfg.seconds} seconds to say.
+Style: ${lvl} It should sound like natural speech, not an essay: open by directly answering the question, then give a concrete example or short story with specific details (when, where, who, how it felt), and close with a brief wrap-up sentence.
+Format: plain text only. No headings, no lists, no markdown, no quotation marks around the answer, no translation, no notes. Break into 2-4 short paragraphs so it is easy to scan on a phone held sideways.
+The question comes from speech recognition and may contain recognition errors or extra words; answer the most likely intended question.
+
+<profile>
+${cfg.profile.trim() || "(no profile given)"}
+</profile>`;
+}
+
+function buildMessages(q) {
+  const msgs = [];
+  if (cfg.useHistory) {
+    for (const h of history.slice(-6)) {
+      msgs.push({ role: "user", content: h.q });
+      msgs.push({ role: "assistant", content: h.a });
+    }
+  }
+  msgs.push({ role: "user", content: q });
+  return msgs;
+}
+
+async function ask(q) {
+  q = q.trim();
+  if (!q) return;
+  lastQuestion = q;
+  renderQuestion(q, "");
+  if (!cfg.apiKey) { openSettings(); setStatus("", "먼저 API 키를 입력하세요"); return; }
+
+  if (generating) generating.abort();
+  const ans = $("answer");
+  ans.className = "answer";
+  ans.textContent = "";
+  $("right").scrollTop = 0;
+  setStatus("busy", "답변 생성 중…");
+
+  const client = new Anthropic({ apiKey: cfg.apiKey, dangerouslyAllowBrowser: true });
+  let text = "";
+  try {
+    const stream = client.beta.messages.stream({
+      model: "claude-opus-5-5",
+      max_tokens: 4000,
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      system: systemPrompt(),
+      messages: buildMessages(q),
+    });
+    generating = stream;
+    for await (const ev of stream) {
+      if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+        text += ev.delta.text;
+        ans.textContent = text;
+      }
+    }
+    const final = await stream.finalMessage();
+    generating = null;
+    if (final.stop_reason === "refusal") {
+      ans.innerHTML = '<span class="err">이 질문에는 답변을 만들 수 없었어요. 다시 듣거나 질문을 직접 입력해 보세요.</span>';
+      setStatus("", "거절됨");
+      return;
+    }
+    history.push({ q, a: text.trim(), t: Date.now() });
+    if (history.length > 200) history = history.slice(-200);
+    store.set("history", history);
+    setStatus(listening ? "live" : "ok", listening ? "완료 · 계속 듣는 중" : "완료 · 탭해서 다음 질문");
+  } catch (err) {
+    generating = null;
+    if (err?.name === "APIUserAbortError" || err?.name === "AbortError") return;
+    let msg = "오류: " + (err?.message || err);
+    if (err instanceof Anthropic.AuthenticationError) msg = "API 키가 올바르지 않아요. 설정에서 확인하세요.";
+    else if (err instanceof Anthropic.RateLimitError) msg = "요청이 너무 많아요. 잠시 후 다시 시도하세요.";
+    else if (err instanceof Anthropic.APIConnectionError) msg = "인터넷 연결을 확인하세요.";
+    ans.innerHTML = '<span class="err"></span>';
+    ans.firstChild.textContent = msg;
+    setStatus("", "오류");
+  }
+}
+
+$("retryBtn").onclick = () => {
+  if (!lastQuestion) return;
+  if (history.length && history[history.length - 1].q === lastQuestion) history.pop();
+  ask(lastQuestion);
+};
+$("typeForm").onsubmit = (e) => {
+  e.preventDefault();
+  const v = $("typeInput").value;
+  $("typeInput").value = "";
+  $("typeInput").blur();
+  if (listening) stopListening();
+  ask(v);
+};
+// tap the answer area to listen for the next question
+$("answer").onclick = () => { if (!listening) startListening(); };
+
+/* ---------- font size ---------- */
+function setFont(n) {
+  cfg.fontSize = Math.max(16, Math.min(48, n));
+  document.documentElement.style.setProperty("--answer-size", cfg.fontSize + "px");
+  store.set("fontSize", cfg.fontSize);
+}
+$("smallerBtn").onclick = (e) => { e.stopPropagation(); setFont(cfg.fontSize - 2); };
+$("biggerBtn").onclick = (e) => { e.stopPropagation(); setFont(cfg.fontSize + 2); };
+
+/* ---------- settings ---------- */
+function openSettings() {
+  $("apiKey").value = cfg.apiKey;
+  $("profile").value = cfg.profile;
+  $("seconds").value = cfg.seconds;
+  $("level").value = cfg.level;
+  $("autoListen").checked = cfg.autoListen;
+  $("useHistory").checked = cfg.useHistory;
+  $("settings").hidden = false;
+}
+$("settingsBtn").onclick = openSettings;
+$("saveBtn").onclick = () => {
+  cfg.apiKey = $("apiKey").value.trim();
+  cfg.profile = $("profile").value;
+  cfg.seconds = $("seconds").value;
+  cfg.level = $("level").value;
+  cfg.autoListen = $("autoListen").checked;
+  cfg.useHistory = $("useHistory").checked;
+  for (const k of ["apiKey", "profile", "seconds", "level", "autoListen", "useHistory"]) store.set(k, cfg[k]);
+  $("settings").hidden = true;
+  setStatus("", "저장됨");
+};
+$("settings").onclick = (e) => { if (e.target.id === "settings") $("settings").hidden = true; };
+$("clearHistBtn").onclick = () => {
+  if ($("clearHistBtn").dataset.armed) { history = []; store.set("history", history); $("clearHistBtn").textContent = "지웠어요"; delete $("clearHistBtn").dataset.armed; }
+  else { $("clearHistBtn").dataset.armed = "1"; $("clearHistBtn").textContent = "한 번 더 누르면 삭제"; }
+};
+
+/* ---------- history ---------- */
+$("historyBtn").onclick = (e) => {
+  e.stopPropagation();
+  const list = $("histList");
+  list.innerHTML = "";
+  if (!history.length) list.innerHTML = '<div class="hint" style="color:var(--muted)">아직 기록이 없어요.</div>';
+  for (const h of [...history].reverse()) {
+    const d = document.createElement("div");
+    d.className = "hist-item";
+    const q = document.createElement("div"); q.className = "q"; q.textContent = h.q;
+    const a = document.createElement("div"); a.className = "a"; a.textContent = h.a;
+    d.append(q, a); list.append(d);
+  }
+  $("history").hidden = false;
+};
+$("closeHistBtn").onclick = () => ($("history").hidden = true);
+
+/* ---------- keep screen on ---------- */
+async function keepAwake() { try { await navigator.wakeLock?.request("screen"); } catch {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
+keepAwake();
+
+if (!cfg.apiKey) openSettings();
+</script>
+</body>
+</html>
