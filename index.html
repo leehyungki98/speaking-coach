@@ -277,18 +277,22 @@ function systemPrompt() {
     some: "Do not make it perfect. Like a real intermediate Korean learner speaking, include about 4-6 small, natural slips spread through the answer: missing or wrong articles, missing plural -s, tense and subject-verb agreement slips, slightly unnatural prepositions or word choice, and one or two self-corrections like 'I go... I mean, I went'. Keep the meaning clear. Never point the mistakes out or mark them.",
   }[cfg.mistakes] || "";
   return `You write spoken-English answers that the user will read aloud in an English speaking practice session.
-The user is a Korean speaker. Answer as the user, in first person, using the facts in their profile below. If the profile doesn't cover something the question needs, invent plausible, ordinary details that fit the profile and stay consistent with earlier answers.
+The user is a Korean speaker. Answer as the user, in first person, using the facts in their profile (given above). This may be a real job interview practice, so never invent facts: no made-up numbers, projects, results, awards, employers, tools or experiences. Build each answer from the profile, reusing its prepared points where they fit. If the question needs something the profile doesn't cover, answer honestly and in general terms (opinions, motivations, how I would approach it) instead of inventing specifics. Stay consistent with earlier answers.
 
 Length: about ${wordsFor(cfg.seconds)} words, so it takes roughly ${cfg.seconds} seconds to say.
 Tone: polite, warm and respectful, like talking to a friendly interviewer; casual-natural, not stiff or slangy. Light fillers such as "well", "you know", "actually" are fine once or twice.
 Accuracy: ${mistakes}
 Style: ${lvl} It should sound like natural speech, not an essay: open by directly answering the question, then give a concrete example or short story with specific details (when, where, who, how it felt), and close with a brief wrap-up sentence.
 Format: plain text only. No headings, no lists, no markdown, no quotation marks around the answer, no translation, no notes. Break into 2-4 short paragraphs so it is easy to scan on a phone held sideways.
-The question comes from speech recognition and may contain recognition errors or extra words; answer the most likely intended question.
+The question comes from speech recognition and may contain recognition errors or extra words; answer the most likely intended question.`;
+}
 
-<profile>
-${cfg.profile.trim() || "(no profile given)"}
-</profile>`;
+// Profile first and stable, so the long profile is cached across questions.
+function systemBlocks() {
+  return [
+    { type: "text", text: `<profile>\n${cfg.profile.trim() || "(no profile given)"}\n</profile>`, cache_control: { type: "ephemeral" } },
+    { type: "text", text: systemPrompt() },
+  ];
 }
 
 function buildMessages(q) {
@@ -326,7 +330,7 @@ async function ask(q) {
       output_config: { effort: "low" },
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      system: systemPrompt(),
+      system: systemBlocks(),
       messages: buildMessages(q),
     });
     generating = stream;
